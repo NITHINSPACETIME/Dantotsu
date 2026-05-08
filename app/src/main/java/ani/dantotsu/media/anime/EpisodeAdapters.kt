@@ -20,6 +20,7 @@ import ani.dantotsu.media.MediaNameAdapter
 import ani.dantotsu.setAnimation
 import ani.dantotsu.settings.saving.PrefManager
 import ani.dantotsu.util.customAlertDialog
+import ani.dantotsu.util.SizeFormatter
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.model.GlideUrl
 import kotlinx.coroutines.delay
@@ -102,8 +103,15 @@ class EpisodeAdapter(
                 val binding = holder.binding
                 setAnimation(fragment.requireContext(), holder.binding.root)
 
-                val thumb =
-                    ep.thumb?.let { if (it.url.isNotEmpty()) GlideUrl(it.url) { it.headers } else null }
+                val thumb = ep.thumb?.let {
+                    if (it.url.isNotEmpty()) {
+                        if (it.url.startsWith("content://") || it.url.startsWith("file://")) {
+                            it.url
+                        } else {
+                            GlideUrl(it.url) { it.headers }
+                        }
+                    } else null
+                }
                 Glide.with(binding.itemMediaImage).load(thumb ?: media.cover).override(400, 0)
                     .into(binding.itemMediaImage)
                 binding.itemEpisodeNumber.text = ep.number
@@ -165,8 +173,15 @@ class EpisodeAdapter(
                 val binding = holder.binding
                 setAnimation(fragment.requireContext(), holder.binding.root)
 
-                val thumb =
-                    ep.thumb?.let { if (it.url.isNotEmpty()) GlideUrl(it.url) { it.headers } else null }
+                val thumb = ep.thumb?.let {
+                    if (it.url.isNotEmpty()) {
+                        if (it.url.startsWith("content://") || it.url.startsWith("file://")) {
+                            it.url
+                        } else {
+                            GlideUrl(it.url) { it.headers }
+                        }
+                    } else null
+                }
                 Glide.with(binding.itemMediaImage).load(thumb ?: media.cover).override(400, 0)
                     .into(binding.itemMediaImage)
 
@@ -296,12 +311,41 @@ class EpisodeAdapter(
     }
 
     fun updateDownloadProgress(episodeNumber: String, progress: Int) {
+        updateDownloadProgress(episodeNumber, progress, -1L, -1L)
+    }
+
+    fun updateDownloadProgress(
+        episodeNumber: String,
+        progress: Int,
+        downloadedBytes: Long,
+        estimatedTotalBytes: Long
+    ) {
         // Find the position of the chapter and notify only that item
         val position = arr.indexOfFirst { it.number == episodeNumber }
         if (position != -1) {
-            arr[position].downloadProgress = "Downloading: $progress%"
+            arr[position].downloadProgress = buildDownloadProgressText(
+                progress,
+                downloadedBytes,
+                estimatedTotalBytes
+            )
 
             notifyItemChanged(position)
+        }
+    }
+
+    private fun buildDownloadProgressText(
+        progress: Int,
+        downloadedBytes: Long,
+        estimatedTotalBytes: Long
+    ): String {
+        val hasDownloaded = downloadedBytes > 0L
+        val hasEstimatedTotal = estimatedTotalBytes > 0L
+        return if (hasDownloaded && hasEstimatedTotal) {
+            "Downloading: $progress% (${SizeFormatter.formatBytes(downloadedBytes)} / ${SizeFormatter.formatBytes(estimatedTotalBytes)} est.)"
+        } else if (hasEstimatedTotal) {
+            "Downloading: $progress% (~${SizeFormatter.formatBytes(estimatedTotalBytes)} est.)"
+        } else {
+            "Downloading: $progress%"
         }
     }
 
@@ -423,29 +467,33 @@ class EpisodeAdapter(
                 binding.itemDownloadStatus.visibility = View.GONE
                 binding.itemDownloadStatus.text = ""
             }
-            if(AnimeDownloader.isDownloading(media.id, episodeNumber)){
-                // Show spinner
-                binding.itemDownload.setImageResource(R.drawable.ic_sync)
-                startOrContinueRotation(episodeNumber) {
+            if (media.format == "LOCAL") {
+                binding.itemDownload.visibility = View.GONE
+            } else {
+                binding.itemDownload.visibility = View.VISIBLE
+                if(AnimeDownloader.isDownloading(media.id, episodeNumber)){                
+                    binding.itemDownload.setImageResource(R.drawable.ic_sync)
+                    startOrContinueRotation(episodeNumber) {
+                        binding.itemDownload.rotation = 0f
+                    }
+                    binding.itemEpisodeDesc.visibility = View.GONE
+                } else if (downloadedEpisodes.contains(episodeNumber)) {
+                    binding.itemEpisodeDesc.visibility = View.GONE
+                    binding.itemDownloadStatus.visibility = View.VISIBLE
+                   
+                    binding.itemDownload.setImageResource(R.drawable.ic_circle_check)
+                    binding.itemDownload.postDelayed({
+                        binding.itemDownload.setImageResource(R.drawable.ic_round_delete_24)
+                        binding.itemDownload.rotation = 0f
+                    }, 1000)
+                } else {
+                    binding.itemDownloadStatus.visibility = View.GONE
+                    binding.itemEpisodeDesc.visibility =
+                        if (desc != null && desc.trim(' ') != "") View.VISIBLE else View.GONE
+                  
+                    binding.itemDownload.setImageResource(R.drawable.ic_download_24)
                     binding.itemDownload.rotation = 0f
                 }
-                binding.itemEpisodeDesc.visibility = View.GONE
-            } else if (downloadedEpisodes.contains(episodeNumber)) {
-                binding.itemEpisodeDesc.visibility = View.GONE
-                binding.itemDownloadStatus.visibility = View.VISIBLE
-                // Show checkmark
-                binding.itemDownload.setImageResource(R.drawable.ic_circle_check)
-                binding.itemDownload.postDelayed({
-                    binding.itemDownload.setImageResource(R.drawable.ic_round_delete_24)
-                    binding.itemDownload.rotation = 0f
-                }, 1000)
-            } else {
-                binding.itemDownloadStatus.visibility = View.GONE
-                binding.itemEpisodeDesc.visibility =
-                    if (desc != null && desc.trim(' ') != "") View.VISIBLE else View.GONE
-                // Show download icon
-                binding.itemDownload.setImageResource(R.drawable.ic_download_24)
-                binding.itemDownload.rotation = 0f
             }
 
         }
@@ -479,4 +527,3 @@ class EpisodeAdapter(
         type = t
     }
 }
-

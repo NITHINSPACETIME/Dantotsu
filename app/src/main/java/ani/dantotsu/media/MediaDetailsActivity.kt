@@ -35,6 +35,7 @@ import ani.dantotsu.Refresh
 import ani.dantotsu.ZoomOutPageTransformer
 import ani.dantotsu.blurImage
 import ani.dantotsu.connections.anilist.Anilist
+import ani.dantotsu.connections.mal.MAL
 import ani.dantotsu.copyToClipboard
 import ani.dantotsu.databinding.ActivityMediaBinding
 import ani.dantotsu.getThemeColor
@@ -85,9 +86,21 @@ class MediaDetailsActivity : AppCompatActivity(), AppBarLayout.OnOffsetChangedLi
         var media: Media = intent.getSerialized("media") ?: mediaSingleton ?: emptyMedia()
         val id = intent.getIntExtra("mediaId", -1)
         if (id != -1) {
+            val rescueMode: Boolean = PrefManager.getVal(PrefName.RescueMode)
             runBlocking {
                 withContext(Dispatchers.IO) {
-                    media = Anilist.query.getMedia(id, false) ?: emptyMedia()
+                    if (rescueMode) {
+                        val animeNode = MAL.query.getAnimeDetails(id)
+                        if (animeNode != null) {
+                            media = Media(animeNode, true)
+                        } else {
+                            val mangaNode = MAL.query.getMangaDetails(id)
+                            media = if (mangaNode != null) Media(mangaNode, false)
+                            else emptyMedia()
+                        }
+                    } else {
+                        media = Anilist.query.getMedia(id, false) ?: emptyMedia()
+                    }
                 }
             }
         }
@@ -148,6 +161,7 @@ class MediaDetailsActivity : AppCompatActivity(), AppBarLayout.OnOffsetChangedLi
         val banner =
             if (bannerAnimations) binding.mediaBanner else binding.mediaBannerNoKen
         val viewPager = binding.mediaViewPager
+        viewPager.offscreenPageLimit = 2
         viewPager.isUserInputEnabled = false
         viewPager.setPageTransformer(ZoomOutPageTransformer())
 
@@ -206,7 +220,8 @@ class MediaDetailsActivity : AppCompatActivity(), AppBarLayout.OnOffsetChangedLi
         binding.mediaStatus.text = media.status ?: ""
 
         //Fav Button
-        val favButton = if (Anilist.userid != null) {
+        val rescueMode: Boolean = PrefManager.getVal(PrefName.RescueMode)
+        val favButton = if (Anilist.userid != null && !rescueMode) {
             if (media.isFav) binding.mediaFav.setImageDrawable(
                 AppCompatResources.getDrawable(
                     this,
@@ -274,7 +289,7 @@ class MediaDetailsActivity : AppCompatActivity(), AppBarLayout.OnOffsetChangedLi
                     R.array.status_manga
                 )
             val userStatus =
-                if (media.userStatus != null) statusStrings[statuses.indexOf(media.userStatus)] else statusStrings[0]
+                if (media.userStatus != null) statusStrings[statuses.indexOf(media.userStatus).coerceAtLeast(0)] else statusStrings[0]
 
             if (media.userStatus != null) {
                 binding.mediaTotal.visibility = View.VISIBLE
@@ -284,7 +299,12 @@ class MediaDetailsActivity : AppCompatActivity(), AppBarLayout.OnOffsetChangedLi
             }
             total()
             binding.mediaAddToList.setOnClickListener {
-                if (Anilist.userid != null) {
+                if (rescueMode) {
+                    if (MAL.token != null) {
+                        if (supportFragmentManager.findFragmentByTag("dialog") == null)
+                            MediaListDialogFragment().show(supportFragmentManager, "dialog")
+                    } else snackString("Please login to MAL")
+                } else if (Anilist.userid != null) {
                     if (supportFragmentManager.findFragmentByTag("dialog") == null)
                         MediaListDialogFragment().show(supportFragmentManager, "dialog")
                 } else snackString(getString(R.string.please_login_anilist))
@@ -302,7 +322,30 @@ class MediaDetailsActivity : AppCompatActivity(), AppBarLayout.OnOffsetChangedLi
 
         model.getMedia().observe(this) {
             if (it != null) {
+                val oldId = media.id
                 media = it
+
+                // mapping button for LOCAL media
+                if (media.format?.startsWith("LOCAL") == true) {
+                    binding.mediaMapping?.visibility = View.VISIBLE
+                    binding.mediaMapping?.setOnClickListener {
+                        val isAnime = media.anime != null
+                        val isNovel = media.format == "LOCAL_NOVEL"
+                        val folderName = media.folderName ?: media.name ?: media.nameRomaji
+                        val dialog = LocalMappingSearchDialog.newInstance(
+                            folderName = folderName,
+                            isAnime = isAnime,
+                            isNovel = isNovel
+                        ) { newId ->
+                            // Re-trigger it
+                            val updatedMedia = media.copy(id = 0)
+                            model.loading = false
+                            model.loadMedia(updatedMedia)
+                        }
+                        dialog.show(supportFragmentManager, "localMapping")
+                    }
+                }
+
                 scope.launch {
                     if (media.isFav != favButton?.clicked) favButton?.clicked()
                 }
@@ -319,6 +362,13 @@ class MediaDetailsActivity : AppCompatActivity(), AppBarLayout.OnOffsetChangedLi
                 }
                 binding.mediaCover.setOnClickListener {
                     openLinkInBrowser(media.shareLink)
+                }
+
+                if (oldId == 0 && media.id != 0) {
+                    if (media.format?.startsWith("LOCAL") == true) {
+                        binding.mediaCoverImage.loadImage(media.cover)
+                        blurImage(if (bannerAnimations) binding.mediaBanner else binding.mediaBannerNoKen, media.banner ?: media.cover)
+                    }
                 }
                 progress()
             }
@@ -337,19 +387,19 @@ class MediaDetailsActivity : AppCompatActivity(), AppBarLayout.OnOffsetChangedLi
             viewPager.adapter = ViewPagerAdapter(
                 supportFragmentManager,
                 lifecycle,
-                if (media.format == "NOVEL") SupportedMedia.NOVEL else SupportedMedia.MANGA,
+                if (media.format == "NOVEL" || media.format == "LOCAL_NOVEL" || media.format == "LIGHT_NOVEL") SupportedMedia.NOVEL else SupportedMedia.MANGA,
                 media,
                 intent.getIntExtra("commentId", -1)
             )
             anime = false
         }
-        selected = if (PrefManager.getVal<Int>(PrefName.CommentsEnabled) != 1 && media.selected!!.window == 2) 1 else media.selected!!.window
+        selected = if (PrefManager.getVal<Int>(PrefName.CommentsEnabled) != 1 && media.selected!!.window == 2 || rescueMode && media.selected!!.window == 2) 1 else media.selected!!.window
         binding.mediaTitle.translationX = -screenWidth
 
         val infoTab = navBar.createTab(R.drawable.ic_round_info_24, R.string.info, R.id.info)
         val watchTab = if (anime) {
             navBar.createTab(R.drawable.ic_round_movie_filter_24, R.string.watch, R.id.watch)
-        } else if (media.format == "NOVEL") {
+        } else if (media.format == "NOVEL" || media.format == "LOCAL_NOVEL" || media.format == "LIGHT_NOVEL") {
             navBar.createTab(R.drawable.ic_round_book_24, R.string.read, R.id.read)
         } else {
             navBar.createTab(R.drawable.ic_round_import_contacts_24, R.string.read, R.id.read)
@@ -358,21 +408,21 @@ class MediaDetailsActivity : AppCompatActivity(), AppBarLayout.OnOffsetChangedLi
             navBar.createTab(R.drawable.ic_round_comment_24, R.string.comments, R.id.comment)
         navBar.addTab(infoTab)
         navBar.addTab(watchTab)
-        if (PrefManager.getVal<Int>(PrefName.CommentsEnabled) == 1) {
+        if (PrefManager.getVal<Int>(PrefName.CommentsEnabled) == 1 && !rescueMode) {
             navBar.addTab(commentTab)
         }
         if (model.continueMedia == null && media.cameFromContinue) {
             model.continueMedia = PrefManager.getVal(PrefName.ContinueMedia)
             selected = 1
         }
-        if (intent.getStringExtra("FRAGMENT_TO_LOAD") != null && PrefManager.getVal<Int>(PrefName.CommentsEnabled) == 1) selected = 2
+        if (intent.getStringExtra("FRAGMENT_TO_LOAD") != null && PrefManager.getVal<Int>(PrefName.CommentsEnabled) == 1 && !rescueMode) selected = 2
         if (viewPager.currentItem != selected) viewPager.post {
             viewPager.setCurrentItem(selected, false)
         }
         binding.commentInputLayout.isVisible = selected == 2
 
         // Ensure that if we are returning from the comments tab, we go back to the media content tab
-        if (selected == 2 && PrefManager.getVal<Int>(PrefName.CommentsEnabled) != 1) {
+        if (selected == 2 && (PrefManager.getVal<Int>(PrefName.CommentsEnabled) != 1 || rescueMode)) {
             selected = 1
         }
         navBar.selectTabAt(selected)
@@ -417,14 +467,22 @@ class MediaDetailsActivity : AppCompatActivity(), AppBarLayout.OnOffsetChangedLi
     }
 
     override fun onResume() {
+        val extContainer = findViewById<android.widget.FrameLayout>(R.id.fragmentExtensionsContainer)
+        if (extContainer != null) {
+            val hasExtFragment = supportFragmentManager.findFragmentById(R.id.fragmentExtensionsContainer) != null
+            if (hasExtFragment) {
+                supportFragmentManager.popBackStack(null, FragmentManager.POP_BACK_STACK_INCLUSIVE)
+                extContainer.visibility = View.GONE
+            }
+        }
+
         if (::navBar.isInitialized)
             navBar.selectTabAt(selected)
-
-        // Explicitly set visibility of key UI elements on resume
         binding.mediaAppBar.visibility = View.VISIBLE
         binding.mediaViewPager.visibility = View.VISIBLE
         binding.mediaCover.visibility = View.VISIBLE
         binding.mediaClose.visibility = View.VISIBLE
+        navBar.isVisible = true
         super.onResume()
         binding.root.requestLayout()
     }
@@ -443,7 +501,7 @@ class MediaDetailsActivity : AppCompatActivity(), AppBarLayout.OnOffsetChangedLi
     ) :
         FragmentStateAdapter(fragmentManager, lifecycle) {
 
-        override fun getItemCount(): Int = if (PrefManager.getVal<Int>(PrefName.CommentsEnabled) == 1) 3 else 2
+        override fun getItemCount(): Int = if (PrefManager.getVal<Int>(PrefName.CommentsEnabled) == 1 && !PrefManager.getVal<Boolean>(PrefName.RescueMode)) 3 else 2
 
         override fun createFragment(position: Int): Fragment = when (position) {
             0 -> MediaInfoFragment()
@@ -454,11 +512,12 @@ class MediaDetailsActivity : AppCompatActivity(), AppBarLayout.OnOffsetChangedLi
             }
 
             2 -> { // Index 2
-                if (PrefManager.getVal<Int>(PrefName.CommentsEnabled) == 1) {
+                if (PrefManager.getVal<Int>(PrefName.CommentsEnabled) == 1 && !PrefManager.getVal<Boolean>(PrefName.RescueMode)) {
                     val fragment = CommentsFragment()
                     val bundle = Bundle()
                     bundle.putInt("mediaId", media.id)
                     bundle.putString("mediaName", media.mainName())
+                    bundle.putString("mediaFormat", media.format)
                     if (commentId != -1) bundle.putInt("commentId", commentId)
                     fragment.arguments = bundle
                     fragment

@@ -58,6 +58,8 @@ import ani.dantotsu.media.MediaNameAdapter
 import ani.dantotsu.media.MediaSingleton
 import ani.dantotsu.media.manga.MangaCache
 import ani.dantotsu.media.manga.MangaChapter
+import ani.dantotsu.media.emptyMedia
+import ani.dantotsu.notifications.subscription.SubscriptionHelper
 import ani.dantotsu.others.ImageViewDialog
 import ani.dantotsu.parsers.HMangaSources
 import ani.dantotsu.parsers.MangaImage
@@ -153,7 +155,7 @@ class MangaReaderActivity : AppCompatActivity() {
 
     private fun checkNotch() {
         binding.mangaReaderTopLayout.updateLayoutParams<ViewGroup.MarginLayoutParams> {
-            topMargin = notchHeight ?: return
+            topMargin = notchHeight ?: return@updateLayoutParams
         }
     }
 
@@ -168,6 +170,13 @@ class MangaReaderActivity : AppCompatActivity() {
         mangaCache.clear()
         RPCManager.clearPresence(this)
         super.onDestroy()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        if (::media.isInitialized) {
+            model.setMedia(emptyMedia())
+        }
+        super.onSaveInstanceState(outState)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -408,7 +417,9 @@ class MangaReaderActivity : AppCompatActivity() {
                 val offline: Boolean = PrefManager.getVal(PrefName.OfflineMode)
                 val incognito: Boolean = PrefManager.getVal(PrefName.Incognito)
                 val rpcenabled: Boolean = PrefManager.getVal(PrefName.rpcEnabled)
-                if ((isOnline(context) && !offline) && Discord.token != null && !incognito && rpcenabled) {
+                if (RPCManager.shouldSuppressForAdultMedia(media.isAdult)) {
+                    RPCManager.clearPresence(context)
+                } else if ((isOnline(context) && !offline) && Discord.token != null && !incognito && rpcenabled) {
                     lifecycleScope.launch {
                         val buttons = mutableListOf<RPC.Link>()
                         buttons.add(RPC.Link("View Manga", "https://anilist.co/manga/${media.id}/"))
@@ -1065,13 +1076,16 @@ class MangaReaderActivity : AppCompatActivity() {
     }
 
     private fun progress(runnable: Runnable) {
-        if (maxChapterPage - currentChapterPage <= 1 && Anilist.userid != null) {
+        val chapterCompleted = maxChapterPage - currentChapterPage <= 1
+        if (chapterCompleted) {
+            maybeHandleSubscriptionAfterChapterCompletion()
+        }
+        if (chapterCompleted && Anilist.userid != null) {
             showProgressDialog =
                 if (PrefManager.getVal(PrefName.AskIndividualReader)) PrefManager.getCustomVal(
                     "${media.id}_progressDialog",
                     true
-                )
-                else false
+                ) else false
             val incognito: Boolean = PrefManager.getVal(PrefName.Incognito)
             if (showProgressDialog && !incognito) {
 
@@ -1119,6 +1133,54 @@ class MangaReaderActivity : AppCompatActivity() {
         } else {
             runnable.run()
         }
+    }
+
+    private var lastSubscriptionPromptChapter: String? = null
+
+    private fun maybeHandleSubscriptionAfterChapterCompletion() {
+        val chapterKey = chapter.uniqueNumber()
+        if (lastSubscriptionPromptChapter == chapterKey) return
+        lastSubscriptionPromptChapter = chapterKey
+
+        if (!PrefManager.getVal<Boolean>(PrefName.SubscriptionCheckingNotifications)) return
+
+        val isCompleted = isMangaCompleted()
+        val alreadySubscribed = SubscriptionHelper.getSubscriptions().containsKey(media.id)
+        if (isCompleted) {
+            if (alreadySubscribed) {
+                SubscriptionHelper.saveSubscription(media, false)
+                snackString(getString(R.string.unsubscribed_notification))
+            }
+            return
+        }
+        if (alreadySubscribed) return
+        if (PrefManager.getCustomVal("${media.id}_subscription_declined", false)) return
+        val caughtUp = if (directionRLBT) {
+            chaptersArr.getOrNull(currentChapterIndex - 1) == null
+        } else {
+            chaptersArr.getOrNull(currentChapterIndex + 1) == null
+        }
+        if (!caughtUp) return
+
+        customAlertDialog().apply {
+            setTitle(getString(R.string.subscribe_prompt_title))
+            setMessage(getString(R.string.subscribe_prompt_manga_message, media.userPreferredName))
+            setPosButton(R.string.yes) {
+                SubscriptionHelper.saveSubscription(media, true)
+                snackString(getString(R.string.subscribed_notification, getString(R.string.manga)))
+            }
+            setNegButton(R.string.no) {
+                PrefManager.setCustomVal("${media.id}_subscription_declined", true)
+            }
+            show()
+        }
+    }
+
+    private fun isMangaCompleted(): Boolean {
+        if (media.userStatus == "COMPLETED") return true
+        val totalChapters = media.manga?.totalChapters ?: return false
+        val chapterNumber = MediaNameAdapter.findChapterNumber(chapter.number) ?: return false
+        return chapterNumber >= totalChapters
     }
 
 

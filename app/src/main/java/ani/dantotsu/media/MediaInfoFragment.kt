@@ -171,7 +171,7 @@ class MediaInfoFragment : Fragment() {
         }
 
         model.getMedia().observe(viewLifecycleOwner) { media ->
-            if (media != null && !loaded) {
+            if (media != null) {
                 loaded = true
 
                 binding.mediaInfoProgressBar.visibility = View.GONE
@@ -234,17 +234,15 @@ class MediaInfoFragment : Fragment() {
                     if (media.anime.mainStudio != null) {
                         binding.mediaInfoStudioContainer.visibility = View.VISIBLE
                         binding.mediaInfoStudio.text = media.anime.mainStudio!!.name
-                        if (!offline) {
-                            binding.mediaInfoStudioContainer.setOnClickListener {
-                                ContextCompat.startActivity(
-                                    requireActivity(),
-                                    Intent(activity, StudioActivity::class.java).putExtra(
-                                        "studio",
-                                        media.anime.mainStudio!! as Serializable
-                                    ),
-                                    null
-                                )
-                            }
+                        binding.mediaInfoStudioContainer.setOnClickListener {
+                            ContextCompat.startActivity(
+                                requireActivity(),
+                                Intent(requireContext(), StudioActivity::class.java).putExtra(
+                                    "studio",
+                                    media.anime.mainStudio!! as Serializable
+                                ),
+                                null
+                            )
                         }
                     }
                     // Show producers as a chip group (same style as External Links)
@@ -257,6 +255,7 @@ class MediaInfoFragment : Fragment() {
                                 false
                             )
                             bind.itemTitle.text = getString(R.string.producers)
+                            bind.root.tag = "dynamic_view"
                             binding.mediaInfoContainer.addView(bind.root, 1)
 
                             validProducers.forEach { producer ->
@@ -283,17 +282,15 @@ class MediaInfoFragment : Fragment() {
                     if (media.anime.author != null) {
                         binding.mediaInfoAuthorContainer.visibility = View.VISIBLE
                         binding.mediaInfoAuthor.text = media.anime.author!!.name
-                        if (!offline) {
-                            binding.mediaInfoAuthorContainer.setOnClickListener {
-                                ContextCompat.startActivity(
-                                    requireActivity(),
-                                    Intent(activity, AuthorActivity::class.java).putExtra(
-                                        "author",
-                                        media.anime.author!! as Serializable
-                                    ),
-                                    null
-                                )
-                            }
+                        binding.mediaInfoAuthorContainer.setOnClickListener {
+                            ContextCompat.startActivity(
+                                requireActivity(),
+                                Intent(requireContext(), AuthorActivity::class.java).putExtra(
+                                    "author",
+                                    media.anime.author!! as Serializable
+                                ),
+                                null
+                            )
                         }
                     }
                     binding.mediaInfoTotalTitle.setText(R.string.total_eps)
@@ -344,6 +341,13 @@ class MediaInfoFragment : Fragment() {
                 }
                 displayTimer(media, binding.mediaInfoContainer)
                 val parent = _binding?.mediaInfoContainer!!
+                for (i in parent.childCount - 1 downTo 0) {
+                    val child = parent.getChildAt(i)
+                    if (child.tag == "dynamic_view") {
+                        parent.removeViewAt(i)
+                    }
+                }
+
                 val screenWidth = resources.displayMetrics.run { widthPixels / density }
 
                 if (media.manga != null && !offline) {
@@ -363,6 +367,7 @@ class MediaInfoFragment : Fragment() {
                         parent,
                         false
                     )
+                    bind.root.tag = "dynamic_view"
                     for (position in media.synonyms.indices) {
                         val chip = ItemChipBinding.inflate(
                             LayoutInflater.from(context),
@@ -377,11 +382,12 @@ class MediaInfoFragment : Fragment() {
                 }
                 if (!media.users.isNullOrEmpty() && !offline) {
                     val users: ArrayList<User> = media.users ?: arrayListOf()
-                    if (Anilist.token != null && media.userStatus != null) {
+                    val currentUserId = Anilist.userid
+                    if (Anilist.token != null && currentUserId != null && media.userStatus != null) {
                         users.add(
                             0,
                             User(
-                                id = Anilist.userid!!,
+                                id = currentUserId,
                                 name = getString(R.string.you),
                                 pfp = Anilist.avatar,
                                 banner = "",
@@ -407,6 +413,7 @@ class MediaInfoFragment : Fragment() {
                             LinearLayoutManager.HORIZONTAL,
                             false
                         )
+                        root.tag = "dynamic_view"
                         parent.addView(root)
                     }
                 }
@@ -470,7 +477,7 @@ class MediaInfoFragment : Fragment() {
                         webChromeClient = MyChrome()
 
                         val trailerId = media.trailer!!
-                        
+
                         addJavascriptInterface(object {
                             @android.webkit.JavascriptInterface
                             fun loadVideo() {
@@ -480,16 +487,16 @@ class MediaInfoFragment : Fragment() {
                                     <head>
                                         <meta name="viewport" content="width=device-width, initial-scale=1.0">
                                         <style>
-                                            * { 
-                                                margin: 0; 
-                                                padding: 0; 
+                                            * {
+                                                margin: 0;
+                                                padding: 0;
                                                 box-sizing: border-box;
                                                 -webkit-tap-highlight-color: transparent;
                                             }
-                                            html, body { 
-                                                width: 100%; 
-                                                height: 100%; 
-                                                background: #000; 
+                                            html, body {
+                                                width: 100%;
+                                                height: 100%;
+                                                background: #000;
                                                 overflow: hidden;
                                             }
                                             iframe {
@@ -501,7 +508,7 @@ class MediaInfoFragment : Fragment() {
                                         </style>
                                     </head>
                                     <body>
-                                        <iframe 
+                                        <iframe
                                             src="https://www.youtube-nocookie.com/embed/$trailerId?autoplay=1&rel=0&modestbranding=1&controls=1&fs=0"
                                             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                                             frameborder="0">
@@ -523,18 +530,18 @@ class MediaInfoFragment : Fragment() {
                             <head>
                                 <meta name="viewport" content="width=device-width, initial-scale=1.0">
                                 <style>
-                                    * { 
-                                        margin: 0; 
-                                        padding: 0; 
+                                    * {
+                                        margin: 0;
+                                        padding: 0;
                                         box-sizing: border-box;
                                         -webkit-tap-highlight-color: transparent;
                                         -webkit-touch-callout: none;
                                         -webkit-user-select: none;
                                         user-select: none;
                                     }
-                                    body, html { 
-                                        width: 100%; 
-                                        height: 100%; 
+                                    body, html {
+                                        width: 100%;
+                                        height: 100%;
                                         background: #000;
                                         overflow: hidden;
                                     }
@@ -589,6 +596,7 @@ class MediaInfoFragment : Fragment() {
                         """.trimIndent()
                         loadDataWithBaseURL("https://www.youtube-nocookie.com", placeholderHtml, "text/html", "utf-8", null)
                     }
+                    bind.root.tag = "dynamic_view"
                     parent.addView(bind.root)
                 }
 
@@ -637,6 +645,7 @@ class MediaInfoFragment : Fragment() {
                         )
                         bind.itemTitle.setText(R.string.opening)
                         makeText(bind.itemText, media.anime.op)
+                        bind.root.tag = "dynamic_view"
                         parent.addView(bind.root)
                     }
 
@@ -649,36 +658,46 @@ class MediaInfoFragment : Fragment() {
                         )
                         bind.itemTitle.setText(R.string.ending)
                         makeText(bind.itemText, media.anime.ed)
+                        bind.root.tag = "dynamic_view"
                         parent.addView(bind.root)
                     }
                 }
 
-                if (media.genres.isNotEmpty() && !offline) {
+                if (media.genres.isNotEmpty()) {
                     val bind = ActivityGenreBinding.inflate(
                         LayoutInflater.from(context),
                         parent,
                         false
                     )
+                    bind.root.tag = "dynamic_view"
                     val adapter = GenreAdapter(type)
-                    genreModel.doneListener = {
-                        MainScope().launch {
-                            bind.mediaInfoGenresProgressBar.visibility = View.GONE
-                        }
-                    }
-                    if (genreModel.genres != null) {
-                        adapter.genres = genreModel.genres!!
-                        adapter.pos = ArrayList(genreModel.genres!!.keys)
-                        if (genreModel.done) genreModel.doneListener?.invoke()
-                    }
+                    
                     bind.mediaInfoGenresRecyclerView.adapter = adapter
                     bind.mediaInfoGenresRecyclerView.layoutManager =
                         GridLayoutManager(requireActivity(), (screenWidth / 156f).toInt())
 
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        genreModel.loadGenres(media.genres) {
+                    if (!offline) {
+                        genreModel.doneListener = {
                             MainScope().launch {
-                                adapter.addGenre(it)
+                                bind.mediaInfoGenresProgressBar.visibility = View.GONE
                             }
+                        }
+                        if (genreModel.genres != null) {
+                            adapter.genres = genreModel.genres!!
+                            adapter.pos = ArrayList(genreModel.genres!!.keys)
+                            if (genreModel.done) genreModel.doneListener?.invoke()
+                        }
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            genreModel.loadGenres(media.genres) {
+                                MainScope().launch {
+                                    adapter.addGenre(it)
+                                }
+                            }
+                        }
+                    } else {
+                        bind.mediaInfoGenresProgressBar.visibility = View.GONE
+                        media.genres.forEach { genre ->
+                             adapter.addGenre(Pair(genre, ""))
                         }
                     }
                     parent.addView(bind.root)
@@ -690,6 +709,7 @@ class MediaInfoFragment : Fragment() {
                         parent,
                         false
                     )
+                    bind.root.tag = "dynamic_view"
                     bind.itemTitle.setText(R.string.tags)
                     for (position in media.tags.indices) {
                         val chip = ItemChipBinding.inflate(
@@ -746,6 +766,7 @@ class MediaInfoFragment : Fragment() {
                         chip.setOnLongClickListener { copyToClipboard(url); true }
                         bind.itemChipGroup.addView(chip)
                     }
+                    bind.root.tag = "dynamic_view"
                     parent.addView(bind.root)
                 }
 
@@ -793,6 +814,7 @@ class MediaInfoFragment : Fragment() {
                                     )
                                 }
                             }
+                            root.tag = "dynamic_view"
                             parent.addView(root)
                         }
                     }
@@ -815,6 +837,7 @@ class MediaInfoFragment : Fragment() {
                                         .putExtra("mediaId", media.id)
                                 )
                             }
+                            root.tag = "dynamic_view"
                             parent.addView(root)
                         }
                     }
@@ -832,6 +855,7 @@ class MediaInfoFragment : Fragment() {
                             LinearLayoutManager.HORIZONTAL,
                             false
                         )
+                        root.tag = "dynamic_view"
                         parent.addView(root)
                     }
                 }
@@ -849,6 +873,7 @@ class MediaInfoFragment : Fragment() {
                             LinearLayoutManager.HORIZONTAL,
                             false
                         )
+                        root.tag = "dynamic_view"
                         parent.addView(root)
                     }
                 }
@@ -866,6 +891,7 @@ class MediaInfoFragment : Fragment() {
                             LinearLayoutManager.HORIZONTAL,
                             false
                         )
+                        root.tag = "dynamic_view"
                         parent.addView(root)
                     }
                 }
@@ -883,6 +909,7 @@ class MediaInfoFragment : Fragment() {
                             LinearLayoutManager.HORIZONTAL,
                             false
                         )
+                        root.tag = "dynamic_view"
                         parent.addView(root)
                     }
                 }

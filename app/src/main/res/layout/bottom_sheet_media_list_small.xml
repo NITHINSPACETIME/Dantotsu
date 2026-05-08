@@ -139,6 +139,8 @@
 
         </LinearLayout>
 
+
+
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/mediaListScoreLayout"
             style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
@@ -170,6 +172,7 @@
                 tools:ignore="LabelFor,TextContrastCheck" />
 
         </com.google.android.material.textfield.TextInputLayout>
+
 
         <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/mediaListPrivate"

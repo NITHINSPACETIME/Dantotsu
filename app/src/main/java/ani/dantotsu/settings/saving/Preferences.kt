@@ -1,6 +1,8 @@
 package ani.dantotsu.settings.saving
 
 import android.graphics.Color
+import ani.dantotsu.connections.PendingDeletion
+import ani.dantotsu.connections.PendingProgressUpdate
 import ani.dantotsu.connections.comments.AuthResponse
 import ani.dantotsu.connections.mal.MAL
 import ani.dantotsu.media.SearchHistory
@@ -197,12 +199,16 @@ enum class PrefName(val data: Pref) {
 
     //Irrelevant
     Incognito(Pref(Location.Irrelevant, Boolean::class, false)),
+    RescueMode(Pref(Location.Irrelevant, Boolean::class, false)),
+    PendingProgressUpdates(Pref(Location.Irrelevant, List::class, listOf<PendingProgressUpdate>())),
+    PendingDeletions(Pref(Location.Irrelevant, List::class, listOf<PendingDeletion>())),
     OfflineMode(Pref(Location.Irrelevant, Boolean::class, false)),
     DiscordStatus(Pref(Location.Irrelevant, String::class, "online")),
     DiscordRPCModeAnime(Pref(Location.Irrelevant, String::class, "dantotsu")),
     DiscordRPCModeManga(Pref(Location.Irrelevant, String::class, "dantotsu")),
     DiscordRPCShowIconAnime(Pref(Location.Irrelevant, Boolean::class, true)),
     DiscordRPCShowIconManga(Pref(Location.Irrelevant, Boolean::class, true)),
+    DiscordRPCDisableAdultMedia(Pref(Location.Irrelevant, Boolean::class, false)),
     DiscordShowButtons(Pref(Location.Irrelevant, Boolean::class, true)),
     DownloadsKeys(Pref(Location.Irrelevant, String::class, "")),
     NovelLastExtCheck(Pref(Location.Irrelevant, Long::class, 0L)),
@@ -230,6 +236,7 @@ enum class PrefName(val data: Pref) {
     ),
     UnreadCommentNotifications(Pref(Location.Irrelevant, Int::class, 0)),
     DownloadsDir(Pref(Location.Irrelevant, String::class, "")),
+    LocalDir(Pref(Location.Irrelevant, String::class, "")),
     OC(Pref(Location.Irrelevant, Boolean::class, false)),
     RefreshStatus(Pref(Location.Irrelevant, Boolean::class, false)),
     rpcEnabled(Pref(Location.Irrelevant, Boolean::class, true)),
@@ -243,6 +250,7 @@ enum class PrefName(val data: Pref) {
     AnilistUserName(Pref(Location.Protected, String::class, "")),
     AnilistUserId(Pref(Location.Protected, String::class, "")),
     MALUserName(Pref(Location.Protected, String::class, "")),
+    MALAvatar(Pref(Location.Protected, String::class, "")),
     MALCodeChallenge(Pref(Location.Protected, String::class, "")),
     MALToken(Pref(Location.Protected, MAL.ResponseToken::class, "")),
     AppPassword(Pref(Location.Protected, String::class, "")),

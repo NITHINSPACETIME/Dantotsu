@@ -127,6 +127,7 @@ import ani.dantotsu.media.MediaDetailsViewModel
 import ani.dantotsu.media.MediaNameAdapter
 import ani.dantotsu.media.MediaType
 import ani.dantotsu.media.SubtitleDownloader
+import ani.dantotsu.notifications.subscription.SubscriptionHelper
 import ani.dantotsu.okHttpClient
 import ani.dantotsu.others.AniSkip
 import ani.dantotsu.others.AniSkip.getType
@@ -262,6 +263,7 @@ class ExoplayerView :
         private const val BUFFER_FOR_PLAYBACK_MS = 2000   // 2s: faster start, still safe on 4G
         private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 5000
         private const val BACK_BUFFER_DURATION_MS = 1000 * 60 * 2
+        private const val MAX_PLAYER_ERROR_RETRIES = 1
     }
 
     private lateinit var episode: Episode
@@ -297,7 +299,8 @@ class ExoplayerView :
     private var isTimeStampsLoaded = false
     private var isSeeking = false
     private var isFastForwarding = false
-
+    private var playerErrorRetryCount = 0
+        
     // Subtitle label to select the next time onTracksChanged fires (after setMediaItem+prepare).
     // Volatile so it is safely read from the Player.Listener callback thread.
     @Volatile private var pendingSubtitleLabel: String? = null
@@ -1041,6 +1044,7 @@ class ExoplayerView :
             val maxLongPressSpeed = 4f
             val dragSpeedSensitivity = 4f
             val minSpeedUpdateDelta = 0.01f
+            val horizontalDeadZoneRatio = 0.03f
             var fastForwardStartX = 0f
             var fastForwardInitialSpeed = 1f
             var fastForwardOriginalSpeed = 1f
@@ -1064,7 +1068,9 @@ class ExoplayerView :
             fun updateFastForwardSpeed(event: MotionEvent) {
                 if (!isFastForwarding) return
                 val width = playerView.width.toFloat().takeIf { it > 0f } ?: return
-                val deltaRatio = (event.rawX - fastForwardStartX) / width
+                val deltaX = event.rawX - fastForwardStartX
+                if (abs(deltaX) < width * horizontalDeadZoneRatio) return
+                val deltaRatio = deltaX / width
                 val targetSpeed =
                     clamp(
                         fastForwardInitialSpeed + (deltaRatio * dragSpeedSensitivity),
@@ -1497,6 +1503,10 @@ class ExoplayerView :
         val offline: Boolean = PrefManager.getVal(PrefName.OfflineMode)
         val incognito: Boolean = PrefManager.getVal(PrefName.Incognito)
         val rpcenabled: Boolean = PrefManager.getVal(PrefName.rpcEnabled)
+        if (RPCManager.shouldSuppressForAdultMedia(media.isAdult)) {
+            RPCManager.clearPresence(context)
+            return
+        }
         if ((isOnline(context) && !offline) && Discord.token != null && !incognito && rpcenabled) {
             lifecycleScope.launch {
                 val buttons = mutableListOf<RPC.Link>()
@@ -1769,6 +1779,20 @@ class ExoplayerView :
             when (video?.format) {
                 VideoType.M3U8 -> MimeTypes.APPLICATION_M3U8
                 VideoType.DASH -> MimeTypes.APPLICATION_MPD
+                VideoType.CONTAINER -> {
+                    // For (local SAF files)
+                    val url = video?.file?.url ?: ""
+                    if (url.startsWith("content://")) {
+                        val decoded = java.net.URLDecoder.decode(url, "UTF-8").lowercase()
+                        when {
+                            decoded.endsWith(".mkv") -> MimeTypes.APPLICATION_MATROSKA
+                            decoded.endsWith(".webm") -> MimeTypes.APPLICATION_WEBM
+                            else -> MimeTypes.APPLICATION_MP4
+                        }
+                    } else {
+                        null // ExoPlayer auto-detect for non-local containers
+                    }
+                }
                 else -> MimeTypes.APPLICATION_MP4
             }
 
@@ -1897,9 +1921,18 @@ class ExoplayerView :
                         DefaultMediaSourceFactory(cacheFactory).createMediaSource(mediaItem)
                     }
                 }.toTypedArray()
-        val videoMediaSource =
+
+        val isContentUri = video?.file?.url?.startsWith("content://") == true
+        val videoMediaSource = if (isContentUri) {
+            val localDataSourceFactory = DefaultDataSource.Factory(this)
+            val localExtractorsFactory = DefaultExtractorsFactory()
+                .withAssMkvSupport(AssSubtitleParserFactory(assHandler!!), assHandler!!)
+            DefaultMediaSourceFactory(localDataSourceFactory, localExtractorsFactory)
+                .createMediaSource(mediaItem)
+        } else {
             assMediaSourceFactory
                 .createMediaSource(mediaItem)
+        }
         mediaSource = MergingMediaSource(videoMediaSource, *audioSources)
 
         // Source
@@ -1969,6 +2002,8 @@ class ExoplayerView :
         customSubtitleView.text = ""
         customSubtitleView.visibility = View.GONE
         exoSubtitleView.visibility = View.GONE
+        // Reset the error retry counter so fresh sources get the full retry budget.
+        playerErrorRetryCount = 0
 
         // Player
         val loadControl =
@@ -2109,7 +2144,7 @@ class ExoplayerView :
             onSetTrackGroupOverride(dummyTrack, TRACK_TYPE_TEXT)
         }
 
-        val isDisabled = (subtitle == null && hasExtSubtitles)
+        val isDisabled = subtitle == null && hasExtSubtitles && !PrefManager.getVal<Boolean>(PrefName.Subtitles)
         exoPlayer.trackSelectionParameters =
             exoPlayer.trackSelectionParameters
                 .buildUpon()
@@ -2794,6 +2829,7 @@ class ExoplayerView :
 
         if (!isTimeStampsLoaded && PrefManager.getVal(PrefName.TimeStampsEnabled)) {
             val dur = exoPlayer.duration
+            val extTimestamps = extractor?.server?.video?.timestamps ?: emptyList()
             lifecycleScope.launch(Dispatchers.IO) {
                 model.loadTimeStamps(
                     media.idMAL,
@@ -2803,6 +2839,7 @@ class ExoplayerView :
                         ?.toIntOrNull(),
                     dur / 1000,
                     PrefManager.getVal(PrefName.UseProxyForTimeStamps),
+                    extTimestamps,
                 )
             }
         }
@@ -3064,6 +3101,23 @@ class ExoplayerView :
                 sourceClick()
             }
 
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+                -> {
+                if (playerErrorRetryCount < MAX_PLAYER_ERROR_RETRIES) {
+                    playerErrorRetryCount++
+                    val savedPosition = exoPlayer.currentPosition.takeIf { it > 0 }
+                        ?: playbackPosition
+                    exoPlayer.setMediaSource(mediaSource, savedPosition)
+                    exoPlayer.prepare()
+                    exoPlayer.play()
+                } else {
+                    playerErrorRetryCount = 0
+                    toast("Player Error ${error.errorCode} (${error.errorCodeName}) : ${error.message}")
+                    Injekt.get<CrashlyticsInterface>().logException(error)
+                }
+            }
+
             else -> {
                 toast("Player Error ${error.errorCode} (${error.errorCodeName}) : ${error.message}")
                 Injekt.get<CrashlyticsInterface>().logException(error)
@@ -3117,6 +3171,48 @@ class ExoplayerView :
                 }
             }
         }
+        maybeHandleSubscriptionAfterEpisodeCompletion(episodeEnd, incognito)
+    }
+
+    private var lastSubscriptionPromptEpisode: String? = null
+
+    private fun maybeHandleSubscriptionAfterEpisodeCompletion(episodeEnd: Boolean, incognito: Boolean) {
+        if (!episodeEnd || incognito) return
+        val currentEpisode = media.anime?.selectedEpisode ?: return
+        if (lastSubscriptionPromptEpisode == currentEpisode) return
+        lastSubscriptionPromptEpisode = currentEpisode
+
+        val subscriptionsEnabled = PrefManager.getVal<Boolean>(PrefName.SubscriptionCheckingNotifications)
+        if (!subscriptionsEnabled) return
+
+        val isCompleted = isAnimeCompleted()
+        val alreadySubscribed = SubscriptionHelper.getSubscriptions().containsKey(media.id)
+        if (isCompleted) {
+            if (alreadySubscribed) {
+                SubscriptionHelper.saveSubscription(media, false)
+                toast(getString(R.string.unsubscribed_notification))
+            }
+            return
+        }
+        if (alreadySubscribed) return
+
+        customAlertDialog().apply {
+            setTitle(getString(R.string.subscribe_prompt_title))
+            setMessage(getString(R.string.subscribe_prompt_anime_message, media.userPreferredName))
+            setPosButton(R.string.yes) {
+                SubscriptionHelper.saveSubscription(media, true)
+                toast(getString(R.string.subscribed_notification, getString(R.string.anime)))
+            }
+            setNegButton(R.string.no)
+            show()
+        }
+    }
+
+    private fun isAnimeCompleted(): Boolean {
+        if (media.userStatus == "COMPLETED") return true
+        val totalEpisodes = media.anime?.totalEpisodes ?: return false
+        val currentEpisodeNumber = media.anime?.selectedEpisode?.toFloatOrNull() ?: return false
+        return currentEpisodeNumber >= totalEpisodes
     }
 
     private fun nextEpisode(
@@ -3234,8 +3330,19 @@ class ExoplayerView :
         if (isInPictureInPictureMode) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             orientationListener?.disable()
+            // Scale down subtitles for PiP
+            val pipFontSize = PrefManager.getVal<Int>(PrefName.FontSize).toFloat() * 0.55f
+            playerView.subtitleView?.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, pipFontSize)
+            if (this::customSubtitleView.isInitialized) {
+                customSubtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, pipFontSize)
+            }
         } else {
             orientationListener?.enable()
+            // Restore original subtitle size
+            setupSubFormatting(playerView)
+            if (this::customSubtitleView.isInitialized) {
+                applySubtitleStyles(customSubtitleView)
+            }
         }
         if (isInitialized) {
             PrefManager.setCustomVal(

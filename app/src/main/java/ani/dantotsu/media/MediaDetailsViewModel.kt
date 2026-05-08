@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import ani.dantotsu.R
 import ani.dantotsu.connections.anilist.Anilist
+import ani.dantotsu.connections.mal.MAL
 import ani.dantotsu.currContext
 import ani.dantotsu.media.anime.Episode
 import ani.dantotsu.media.anime.SelectorDialogFragment
@@ -48,6 +49,9 @@ class MediaDetailsViewModel : ViewModel() {
 
 
     fun loadSelected(media: Media, isDownload: Boolean = false): Selected {
+        if ((media.format == "LOCAL" || media.format == "LOCAL_NOVEL") && media.selected != null) {
+            return media.selected!!
+        }
         val data =
             PrefManager.getNullableCustomVal("Selected-${media.id}", null, Selected::class.java)
                 ?: Selected().let {
@@ -75,16 +79,115 @@ class MediaDetailsViewModel : ViewModel() {
     }
 
     var continueMedia: Boolean? = null
-    private var loading = false
+    var loading = false
 
     private val media: MutableLiveData<Media> = MutableLiveData<Media>(null)
     fun getMedia(): LiveData<Media> = media
     fun loadMedia(m: Media) {
         if (!loading) {
             loading = true
-            media.postValue(Anilist.query.mediaDetails(m))
+            val rescueMode: Boolean = PrefManager.getVal(PrefName.RescueMode)
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                if (m.id == 0 && m.format?.startsWith("LOCAL") == true) {
+                    m.folderName = m.folderName ?: m.name
+                    media.postValue(m)
+
+                    val mapKeyStr = m.folderName ?: m.name
+                    var mappedId = PrefManager.getCustomVal<Int>("local_mapping_$mapKeyStr", 0)
+                    if (mappedId == 0) {
+                        try {
+                            val searchType = if (m.manga != null) "MANGA" else "ANIME"
+                            val searchFormat = if (m.format == "LOCAL_NOVEL") "NOVEL" else null
+                            var results = Anilist.query.searchAniManga(searchType, search = m.name, format = searchFormat)
+                            if (results == null || results.results.isEmpty()) {
+                                if (m.folderName != null && m.folderName != m.name) {
+                                    results = Anilist.query.searchAniManga(searchType, search = m.folderName!!, format = searchFormat)
+                                }
+                            }
+                            if (results != null && results.results.isNotEmpty()) {
+                                mappedId = results.results[0].id
+                                PrefManager.setCustomVal("local_mapping_$mapKeyStr", mappedId)
+                            }
+                        } catch (e: Exception) {
+                            ani.dantotsu.util.Logger.log(e)
+                        }
+                    }
+
+                    if (mappedId != 0) {
+                        val newMedia = m.copy(id = mappedId)
+                        val fetchedMedia = Anilist.query.mediaDetails(newMedia)
+                        fetchedMedia?.format = m.format 
+                        
+                        // Cache
+                        fetchedMedia?.cover?.let { ani.dantotsu.settings.saving.PrefManager.setCustomVal("local_cover_$mapKeyStr", it) }
+                        fetchedMedia?.banner?.let { ani.dantotsu.settings.saving.PrefManager.setCustomVal("local_banner_$mapKeyStr", it) }
+
+                        fetchedMedia?.folderName = m.folderName ?: m.name
+                        fetchedMedia?.selected = m.selected
+                        media.postValue(fetchedMedia)
+                    }
+                } else if (m.id == 0) {
+                    m.folderName = m.folderName ?: m.name
+                    media.postValue(m)
+                } else if (rescueMode && m.idMAL != null) {
+                    tryWithSuspend {
+                        val isAnime = m.anime != null
+                        val malId = m.idMAL!!
+                        val malNode = if (isAnime)
+                            MAL.query.getAnimeDetails(malId)
+                        else
+                            MAL.query.getMangaDetails(malId)
+                        if (malNode != null) {
+                            val detailed = Media(malNode, isAnime)
+                            detailed.userProgress = m.userProgress ?: detailed.userProgress
+                            detailed.userStatus = m.userStatus ?: detailed.userStatus
+                            detailed.userScore = if (m.userScore != 0) m.userScore else detailed.userScore
+                            detailed.isListPrivate = m.isListPrivate
+                            detailed.userListId = m.userListId
+                            detailed.userRepeat = m.userRepeat
+                            detailed.userUpdatedAt = m.userUpdatedAt ?: detailed.userUpdatedAt
+                            detailed.userCompletedAt = m.userCompletedAt
+                            detailed.userStartedAt = m.userStartedAt
+                            detailed.cameFromContinue = m.cameFromContinue
+                            detailed.selected = m.selected
+                            detailed.isFav = m.isFav
+                            detailed.shareLink = "https://myanimelist.net/${if (isAnime) "anime" else "manga"}/$malId"
+                            media.postValue(detailed)
+                        } else {
+                            val jikanData = if (isAnime)
+                                MAL.jikan.getAnimeById(malId)
+                            else
+                                MAL.jikan.getMangaById(malId)
+                            if (jikanData != null) {
+                                val detailed = Media(jikanData, isAnime)
+                                detailed.userProgress = m.userProgress ?: detailed.userProgress
+                                detailed.userStatus = m.userStatus ?: detailed.userStatus
+                                detailed.userScore = if (m.userScore != 0) m.userScore else detailed.userScore
+                                detailed.isListPrivate = m.isListPrivate
+                                detailed.userListId = m.userListId
+                                detailed.userRepeat = m.userRepeat
+                                detailed.userUpdatedAt = m.userUpdatedAt
+                                detailed.userCompletedAt = m.userCompletedAt
+                                detailed.userStartedAt = m.userStartedAt
+                                detailed.cameFromContinue = m.cameFromContinue
+                                detailed.selected = m.selected
+                                detailed.isFav = m.isFav
+                                detailed.shareLink = "https://myanimelist.net/${if (isAnime) "anime" else "manga"}/$malId"
+                                media.postValue(detailed)
+                            } else {
+                                media.postValue(m)
+                            }
+                        }
+                    }
+                } else if (rescueMode) {
+                    media.postValue(m)
+                } else {
+                    media.postValue(Anilist.query.mediaDetails(m))
+                }
+                loading = false
+            }
         }
-        loading = false
+
         // Prefetch IMDB ID asynchronously to cache it before the player opens
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -99,14 +202,16 @@ class MediaDetailsViewModel : ViewModel() {
 
     fun setMedia(m: Media) {
         media.postValue(m)
-        // Prefetch IMDB ID asynchronously to cache it before the player opens
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                if (m.idIMDB == null) {
-                    m.idIMDB = ani.dantotsu.others.IdMappers.getImdbId(m.id)
+
+        if (!PrefManager.getVal<Boolean>(PrefName.RescueMode)) {
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    if (m.idIMDB == null) {
+                        m.idIMDB = ani.dantotsu.others.IdMappers.getImdbId(m.id)
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
             }
         }
     }
@@ -215,15 +320,41 @@ class MediaDetailsViewModel : ViewModel() {
         malId: Int?,
         episodeNum: Int?,
         duration: Long,
-        useProxyForTimeStamps: Boolean
+        useProxyForTimeStamps: Boolean,
+        extensionTimestamps: List<eu.kanade.tachiyomi.animesource.model.TimeStamp> = emptyList()
     ) {
-        malId ?: return
         episodeNum ?: return
         if (timeStampsMap.containsKey(episodeNum))
             return timeStamps.postValue(timeStampsMap[episodeNum])
-        val result = AniSkip.getResult(malId, episodeNum, duration, useProxyForTimeStamps)
+        // Extension timestamps take priority; fall back to AniSkip when the extension has none
+        val result: List<AniSkip.Stamp>? = if (extensionTimestamps.isNotEmpty()) {
+            extensionTimestamps.map { it.toAniSkipStamp() }
+        } else if (malId != null) {
+            AniSkip.getResult(malId, episodeNum, duration, useProxyForTimeStamps)
+        } else {
+            null
+        }
         timeStampsMap[episodeNum] = result
         timeStamps.postValue(result)
+    }
+
+    private fun eu.kanade.tachiyomi.animesource.model.TimeStamp.toAniSkipStamp(): AniSkip.Stamp {
+        val skipType = when (type) {
+            eu.kanade.tachiyomi.animesource.model.ChapterType.Opening -> "op"
+            eu.kanade.tachiyomi.animesource.model.ChapterType.Ending -> "ed"
+            eu.kanade.tachiyomi.animesource.model.ChapterType.Recap -> "recap"
+            eu.kanade.tachiyomi.animesource.model.ChapterType.MixedOp -> "mixed-op"
+            eu.kanade.tachiyomi.animesource.model.ChapterType.Other ->
+                name.lowercase().replace(" ", "-").ifEmpty { "other" }
+        }
+        return AniSkip.Stamp(
+            interval = AniSkip.AniSkipInterval(start, end),
+            skipType = skipType,
+            skipId = name,
+            // episodeLength represents total episode duration; use 0.0 as a sentinel since
+            // extension timestamps don't carry the full episode length
+            episodeLength = 0.0
+        )
     }
 
     suspend fun loadEpisodeSingleVideo(

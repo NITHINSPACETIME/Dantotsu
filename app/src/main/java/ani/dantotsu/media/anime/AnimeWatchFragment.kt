@@ -179,6 +179,11 @@ class AnimeWatchFragment : Fragment() {
             if (it != null) {
                 media = it
                 media.selected = model.loadSelected(media)
+                if (media.format == "LOCAL") {
+                    val localSourceIndex = AnimeSources.list.indexOfFirst { parser -> parser.name == "Local" }
+                        .takeIf { parserIndex -> parserIndex >= 0 } ?: 0
+                    media.selected!!.sourceIndex = localSourceIndex
+                }
 
                 subscribed =
                     SubscriptionHelper.getSubscriptions().containsKey(media.id)
@@ -210,9 +215,10 @@ class AnimeWatchFragment : Fragment() {
                     lifecycleScope.launch(Dispatchers.IO) {
                         val offline =
                             !isOnline(binding.root.context) || PrefManager.getVal(PrefName.OfflineMode)
-                        if (offline) {
+                        val isLocal = model.watchSources!!.list.getOrNull(media.selected!!.sourceIndex)?.name == "Local"
+                        if (offline && !isLocal) {
                             media.selected!!.sourceIndex = model.watchSources!!.list.lastIndex
-                        } else {
+                        } else if (!offline && !isLocal) {
                             val kitsuEpisodes = async { model.loadKitsuEpisodes(media) }
                             val anifyEpisodes = async { model.loadAnifyEpisodes(media.id) }
                             val fillerEpisodes = async { model.loadFillerEpisodes(media) }
@@ -709,9 +715,16 @@ class AnimeWatchFragment : Fragment() {
                     val chapterNumber = intent.getStringExtra(EXTRA_EPISODE_NUMBER)
                     val progress = intent.getIntExtra("progress", 0)
                     val mediaId = intent.getIntExtra("mediaId", -1)
+                    val downloadedBytes = intent.getLongExtra(EXTRA_DOWNLOADED_BYTES, -1L)
+                    val estimatedTotalBytes = intent.getLongExtra(EXTRA_ESTIMATED_TOTAL_BYTES, -1L)
                     if (mediaId != media.id) return
                     chapterNumber?.let {
-                        episodeAdapter.updateDownloadProgress(it, progress)
+                        episodeAdapter.updateDownloadProgress(
+                            it,
+                            progress,
+                            downloadedBytes,
+                            estimatedTotalBytes
+                        )
                     }
                 }
             }
@@ -782,6 +795,8 @@ class AnimeWatchFragment : Fragment() {
         const val ACTION_DOWNLOAD_FAILED = "ani.dantotsu.ACTION_DOWNLOAD_FAILED"
         const val ACTION_DOWNLOAD_PROGRESS = "ani.dantotsu.ACTION_DOWNLOAD_PROGRESS"
         const val EXTRA_EPISODE_NUMBER = "extra_episode_number"
+        const val EXTRA_DOWNLOADED_BYTES = "extra_downloaded_bytes"
+        const val EXTRA_ESTIMATED_TOTAL_BYTES = "extra_estimated_total_bytes"
     }
 
 }
