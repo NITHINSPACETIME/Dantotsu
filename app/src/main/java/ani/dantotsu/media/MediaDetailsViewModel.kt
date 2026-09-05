@@ -10,7 +10,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import ani.dantotsu.R
 import ani.dantotsu.client
-import ani.dantotsu.okHttpClient
 import ani.dantotsu.connections.anilist.Anilist
 import ani.dantotsu.connections.mal.MAL
 import ani.dantotsu.currContext
@@ -1285,21 +1284,21 @@ class MediaDetailsViewModel : ViewModel() {
                     media.idMAL = malId
                 }
             }
-            val targetId = malId?.takeIf { it != 0 } ?: media.id.takeIf { it != 0 } ?: return@tryWithSuspend emptyList()
+            val targetId = malId?.takeIf { it != 0 } ?: return@tryWithSuspend emptyList()
 
-            fun fetchKuroiruNews(id: Int): List<NewsItem> {
-                val req = okhttp3.Request.Builder()
-                    .url("https://kuroiru.co/api/anime/$id")
-                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-                    .header("Accept", "application/json, text/plain, */*")
-                    .build()
+            val headers = mapOf(
+                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                "Accept" to "application/json, text/plain, */*"
+            )
+
+            suspend fun fetchKuroiruNews(id: Int): List<NewsItem> {
                 val jsonStr = runCatching {
-                    okHttpClient.newCall(req).execute().use { response ->
-                        if (response.isSuccessful) response.body?.string() else null
-                    }
+                    val res = client.get("https://kuroiru.co/api/anime/$id", headers = headers)
+                    if (res.isSuccessful) res.text else null
                 }.getOrNull() ?: return emptyList()
 
-                val root = org.json.JSONObject(jsonStr)
+                val root = runCatching { org.json.JSONObject(jsonStr) }.getOrNull()
+                    ?: return emptyList()
                 val newsArr = root.optJSONArray("news") ?: return emptyList()
                 val list = mutableListOf<NewsItem>()
                 for (i in 0 until newsArr.length()) {
@@ -1307,7 +1306,8 @@ class MediaDetailsViewModel : ViewModel() {
                     val timeMs = itemObj.optLong("time", 0L)
                     val rawTitle = itemObj.optString("title", "")
                     val title = org.jsoup.parser.Parser.unescapeEntities(rawTitle, false)
-                    val link = itemObj.optString("link", "")
+                    val rawLink = itemObj.optString("link", "")
+                    val link = normalizeKuroiruLink(rawLink)
                     if (title.isNotEmpty() && link.isNotEmpty()) {
                         list.add(
                             NewsItem(
@@ -1340,71 +1340,64 @@ class MediaDetailsViewModel : ViewModel() {
         } ?: emptyList()
     }
 
+    private fun normalizeKuroiruLink(rawLink: String): String {
+        val link = rawLink.trim()
+        if (link.isEmpty()) return ""
+        if (link.startsWith("http://", ignoreCase = true) ||
+            link.startsWith("https://", ignoreCase = true)
+        ) return link
+       
+        if (link.all { it.isDigit() }) {
+            return "https://www.animenewsnetwork.com/news/.$link"
+        }
+        return link
+    }
+
     suspend fun getMangaNovelNews(media: Media): List<NewsItem> {
         return tryWithSuspend {
             val bakaBase = "https://api.mangabaka.org/v1"
-            fun getBakaId(): Int? {
+            val headers = mapOf(
+                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                "Accept" to "application/json, text/plain, */*"
+            )
+            suspend fun getBakaId(): Int? {
                 if (media.id != 0) {
                     val id = runCatching {
-                        val req = okhttp3.Request.Builder()
-                            .url("$bakaBase/source/anilist/${media.id}")
-                            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-                            .header("Accept", "application/json, text/plain, */*")
-                            .build()
-                        okHttpClient.newCall(req).execute().use { resp ->
-                            if (resp.isSuccessful) {
-                                val body = resp.body?.string() ?: return@use null
-                                val root = org.json.JSONObject(body)
-                                val seriesArr = root.optJSONObject("data")?.optJSONArray("series")
-                                if (seriesArr != null && seriesArr.length() > 0) {
-                                    seriesArr.getJSONObject(0).optInt("id")
-                                } else null
-                            } else null
-                        }
+                        val res = client.get("$bakaBase/source/anilist/${media.id}", headers = headers)
+                        if (!res.isSuccessful) return@runCatching null
+                        val root = org.json.JSONObject(res.text)
+                        val seriesArr = root.optJSONObject("data")?.optJSONArray("series")
+                        if (seriesArr != null && seriesArr.length() > 0) {
+                            seriesArr.getJSONObject(0).optInt("id").takeIf { it != 0 }
+                        } else null
                     }.getOrNull()
                     if (id != null && id != 0) return id
                 }
 
                 if (media.idMAL != null && media.idMAL != 0) {
                     val id = runCatching {
-                        val req = okhttp3.Request.Builder()
-                            .url("$bakaBase/source/my-anime-list/${media.idMAL}")
-                            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-                            .header("Accept", "application/json, text/plain, */*")
-                            .build()
-                        okHttpClient.newCall(req).execute().use { resp ->
-                            if (resp.isSuccessful) {
-                                val body = resp.body?.string() ?: return@use null
-                                val root = org.json.JSONObject(body)
-                                val seriesArr = root.optJSONObject("data")?.optJSONArray("series")
-                                if (seriesArr != null && seriesArr.length() > 0) {
-                                    seriesArr.getJSONObject(0).optInt("id")
-                                } else null
-                            } else null
-                        }
+                        val res = client.get("$bakaBase/source/my-anime-list/${media.idMAL}", headers = headers)
+                        if (!res.isSuccessful) return@runCatching null
+                        val root = org.json.JSONObject(res.text)
+                        val seriesArr = root.optJSONObject("data")?.optJSONArray("series")
+                        if (seriesArr != null && seriesArr.length() > 0) {
+                            seriesArr.getJSONObject(0).optInt("id").takeIf { it != 0 }
+                        } else null
                     }.getOrNull()
                     if (id != null && id != 0) return id
                 }
 
-                val titleToSearch = media.userPreferredName.ifEmpty { media.name ?: "" }
+                val titleToSearch = media.userPreferredName.ifEmpty { media.mainName() }
                 if (titleToSearch.isNotEmpty()) {
                     val encodedTitle = java.net.URLEncoder.encode(titleToSearch, "UTF-8")
                     val id = runCatching {
-                        val req = okhttp3.Request.Builder()
-                            .url("$bakaBase/series/search?q=$encodedTitle")
-                            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-                            .header("Accept", "application/json, text/plain, */*")
-                            .build()
-                        okHttpClient.newCall(req).execute().use { resp ->
-                            if (resp.isSuccessful) {
-                                val body = resp.body?.string() ?: return@use null
-                                val root = org.json.JSONObject(body)
-                                val seriesArr = root.optJSONArray("data")
-                                if (seriesArr != null && seriesArr.length() > 0) {
-                                    seriesArr.getJSONObject(0).optInt("id")
-                                } else null
-                            } else null
-                        }
+                        val res = client.get("$bakaBase/series/search?q=$encodedTitle", headers = headers)
+                        if (!res.isSuccessful) return@runCatching null
+                        val root = org.json.JSONObject(res.text)
+                        val seriesArr = root.optJSONArray("data")
+                        if (seriesArr != null && seriesArr.length() > 0) {
+                            seriesArr.getJSONObject(0).optInt("id").takeIf { it != 0 }
+                        } else null
                     }.getOrNull()
                     if (id != null && id != 0) return id
                 }
@@ -1414,19 +1407,13 @@ class MediaDetailsViewModel : ViewModel() {
 
             val bakaId = getBakaId() ?: return@tryWithSuspend emptyList()
 
-            val req = okhttp3.Request.Builder()
-                .url("$bakaBase/series/$bakaId/news")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-                .header("Accept", "application/json, text/plain, */*")
-                .build()
-
             val jsonStr = runCatching {
-                okHttpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) resp.body?.string() else null
-                }
+                val res = client.get("$bakaBase/series/$bakaId/news", headers = headers)
+                if (res.isSuccessful) res.text else null
             }.getOrNull() ?: return@tryWithSuspend emptyList()
 
-            val root = org.json.JSONObject(jsonStr)
+            val root = runCatching { org.json.JSONObject(jsonStr) }.getOrNull()
+                ?: return@tryWithSuspend emptyList()
             val newsArr = root.optJSONArray("data") ?: return@tryWithSuspend emptyList()
             val result = mutableListOf<NewsItem>()
 
