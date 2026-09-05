@@ -82,7 +82,10 @@ class MediaInfoFragment : Fragment() {
     }
 
     override fun onDestroyView() {
-        super.onDestroyView();_binding = null
+        timer?.cancel()
+        timer = null
+        super.onDestroyView()
+        _binding = null
     }
 
     // Method to display anime adaptation
